@@ -8,6 +8,7 @@ import { PluginsOverlay } from "./PluginsOverlay";
 import { SourceFormView, useSourceForm } from "./source-form";
 
 const api = vi.hoisted(() => ({
+  me: vi.fn(),
   connections: {
     catalog: vi.fn(),
     list: vi.fn(),
@@ -16,6 +17,7 @@ const api = vi.hoisted(() => ({
   capabilities: { list: vi.fn(), catalogSearch: vi.fn(), sourcePresets: vi.fn() },
   mcp: { servers: { list: vi.fn() }, assignments: { list: vi.fn() } },
   marketplace: { catalog: vi.fn() },
+  integrationSetup: { get: vi.fn(), save: vi.fn() },
 }));
 
 vi.mock("../../lib/query/rpc", () => ({
@@ -112,6 +114,7 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  api.me.mockReset().mockResolvedValue({ hidePluginMarketplace: false });
   api.connections.catalog.mockReset().mockResolvedValue([]);
   api.connections.list.mockReset().mockResolvedValue([]);
   api.connections.tools.mockReset().mockResolvedValue([]);
@@ -145,6 +148,7 @@ beforeEach(() => {
   api.mcp.servers.list.mockReset().mockResolvedValue([]);
   api.mcp.assignments.list.mockReset().mockResolvedValue([]);
   api.marketplace.catalog.mockReset().mockResolvedValue({ entries: [], unavailableRegistries: [] });
+  api.integrationSetup.get.mockReset().mockResolvedValue({ providers: [] });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -207,6 +211,23 @@ it("offers the public catalog for a search and sends nothing there until it is p
   expect(host.textContent).toContain("Add MCP server");
   expect(searchBox().value).toBe("canva");
   expect(publicSearches()).toEqual([[{ query: "canva", usePublicCatalog: true }]]);
+});
+
+it("keeps MCP search out of the way once a provider offers apps", async () => {
+  api.connections.catalog.mockResolvedValue([
+    { connectorId: "fixture", slug: "gmail", name: "Gmail", logo: null, connected: false },
+  ]);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <PluginsOverlay onClose={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  await vi.waitFor(() => expect(searchBox().disabled).toBe(false));
+  await type(searchBox(), "canva");
+  expect(host.textContent).toContain("No apps match your search.");
+  expect(publicCatalogRow()).toBeUndefined();
 });
 
 it("keeps complete Unicode initials in the connected-app marks", async () => {
@@ -291,6 +312,49 @@ it("opens both Unicode fallback screenshot targets through browse and manage", a
   expect(
     host.querySelector('[data-testid="connection-detail"] .place-items-center')?.textContent,
   ).toBe("𠮷");
+});
+
+it("leaves marketplace connectors out and links to the integration settings when they are hidden", async () => {
+  api.me.mockResolvedValue({ hidePluginMarketplace: true });
+  api.marketplace.catalog.mockResolvedValue({
+    entries: [
+      {
+        id: "openclaw",
+        name: "openclaw",
+        displayName: "OpenClaw",
+        description: "Fixture integration",
+        keywords: [],
+        category: "productivity",
+        logo: null,
+        homepage: null,
+        domains: [],
+        registry: "fixture",
+        source: "https://example.test/plugin",
+        installedSource: "https://example.test/plugin",
+        hasConnector: true,
+        skillCount: 0,
+      },
+    ],
+    unavailableRegistries: [],
+    skippedEntries: 0,
+  });
+  const openSettings = vi.fn();
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <PluginsOverlay onClose={() => {}} onOpenSettings={openSettings} />
+      </QueryClientProvider>,
+    ),
+  );
+  await vi.waitFor(() => expect(searchBox().disabled).toBe(false));
+  await vi.waitFor(() => expect(host.textContent).toContain("Integration settings"));
+  expect(host.textContent).not.toContain("OpenClaw");
+
+  const link = [...host.querySelectorAll("button")].find(
+    (button) => button.textContent === "Integration settings",
+  )!;
+  await act(async () => link.click());
+  expect(openSettings).toHaveBeenCalledTimes(1);
 });
 
 it("opens a sign-in preset with its address filled in and no token to paste", async () => {
